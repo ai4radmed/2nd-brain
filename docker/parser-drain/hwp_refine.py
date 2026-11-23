@@ -6,17 +6,23 @@
   ② hwpx 표를 H2Orestart 가 버린다.
 호스트엔 이미 검증된 우월 경로가 있다(radsafety-laws/_parse_attachments.py):
   · hwpx = OWPML(개방형 XML) 직독 → LibreOffice 완전 우회 → 무손실 표 복원
-  · hwp  = soffice(+H2Orestart)→docx→pandoc gfm(병합셀 clean HTML)
+  · hwp  = hwp2hwpx(Java)로 hwpx 변환 → 같은 OWPML 파서 (2026-11-23~). 변환 실패 시에만
+           soffice(+H2Orestart)→docx→pandoc gfm 폴백. 근거 = hwp2hwpx.py docstring(830건 실측).
 HWP 는 단일소스(mineru N/A·diff 불가)라 refine 이 no-op → 추출=refine 을 한 번에 하고
 refined.md 를 곧장 쓴다. brainify `_refined()` 가 이 refined.md 를 소비하며 컨테이너를 안 탄다.
 
-전제: soffice(+H2Orestart 확장, user 프로필) · pandoc. 없으면 해당 파일 실패(.parse-error).
-사용: hwp_refine.py <파일.hwp|.hwpx> [<파일2> ...]
+전제: java(hwp2hwpx) 또는 soffice(+H2Orestart, user 프로필)+pandoc. 둘 다 없으면 중단.
+사용: hwp_refine.py [--force] <파일.hwp|.hwpx> [<파일2> ...]
   각 파일에 대해 `<파일>_parse/refined.md` 생성(멱등: 있으면 skip), .parse-error 제거.
+  --force: 있어도 다시 뽑는다. 단 사람이 손댄 refined.md(corrections 비어 있지 않음,
+           또는 본문에 수기 복원·교정 표시)는 건드리지 않는다 — is_hand_edited().
 반환코드: 전건 성공 0, 일부/전부 실패 1.
 """
 import sys, os, re, struct, subprocess, tempfile, shutil, zipfile, socket, datetime, zlib
 import xml.etree.ElementTree as ET
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hwp2hwpx  # noqa: E402
 
 VAULT = os.environ.get("SB_DATA", os.path.expanduser("~/projects/2nd-brain-vault"))
 HOST = socket.gethostname()
@@ -101,6 +107,10 @@ def _owpml_ptext(p):
             parts.append("".join(el.itertext()))
         elif ln == "img":
             parts.append(_owpml_img_marker(el))
+        elif ln == "script":                           # 수식(hp:equation) — 한컴 수식 스크립트 그대로
+            t = re.sub(r"\s+", " ", (el.text or "").replace("`", " ")).strip()
+            if t:
+                parts.append(f" [수식: {t}] ")
         elif ln == "fieldBegin" and el.get("type") == "HYPERLINK":
             url = _owpml_hyperlink_url(el)
             if url:
@@ -135,7 +145,9 @@ def _owpml_cell(tc):
 
 
 def _owpml_table(tbl):
-    rows = ["<table>"]
+    cap = [_owpml_ptext(p).strip() for c in tbl if _ln(c.tag) == "caption"
+           for p in c.iter() if _ln(p.tag) == "p"]                    # 표 캡션(제목)
+    rows = (["\n".join(x for x in cap if x), ""] if any(cap) else []) + ["<table>"]
     for tr in (c for c in tbl if _ln(c.tag) == "tr"):
         rows.append("<tr>")
         for tc in (c for c in tr if _ln(c.tag) == "tc"):
@@ -161,6 +173,10 @@ def _owpml_walk(elem, out):
                 t = _owpml_ptext(ch).strip()
                 if t:
                     out.append(t)
+        elif ln == "t":          # 표를 품은 문단 안의 글(제목·소제목) — 예전엔 소리 없이 버렸다
+            t = "".join(ch.itertext()).strip()
+            if t:
+                out.append(t)
         else:
             _owpml_walk(ch, out)
 
@@ -197,12 +213,13 @@ def _extract_images(z, parse_dir):
     return mapping
 
 
-def parse_hwpx(path):
-    """hwpx → 문단+표(HTML) markdown. 실패 시 '' (호출부가 docx 폴백)."""
+def parse_hwpx(path, parse_dir=None):
+    """hwpx → 문단+표(HTML) markdown. 실패 시 '' (호출부가 docx 폴백).
+    parse_dir: 그림을 꺼낼 `_parse` 폴더 — hwp 를 변환한 임시 hwpx 일 때 원본 쪽을 넘긴다."""
     _IMG["map"], _IMG["hits"], _IMG["docx"] = {}, 0, []
     try:
         with zipfile.ZipFile(path) as z:
-            _IMG["map"] = _extract_images(z, path + "_parse")
+            _IMG["map"] = _extract_images(z, parse_dir or path + "_parse")
             secs = sorted(n for n in z.namelist()
                           if re.match(r"Contents/section\d+\.xml", n))
             out = []
@@ -441,11 +458,33 @@ def refined_frontmatter(src_path, engine, images=0):
             f"---\n\n")
 
 
-def process(path, tmp):
-    """파일 1개 → refined.md 생산. (ok, engine|err)."""
+def is_hand_edited(refined):
+    """사람이 손댄 refined.md 인가 — --force 재추출에서 덮어쓰지 않는다."""
+    try:
+        s = open(refined, encoding="utf-8").read()
+    except OSError:
+        return False
+    m = re.match(r"---\n(.*?)\n---", s, re.S)
+    fm = m.group(1) if m else ""
+    # 교정 기록 = refine 스킬 규약의 corrections 필드. 본문 낱말로는 판정하지 않는다(회의록에
+    # "수동"·"복원" 같은 말이 흔하다). 사람이 덧붙인 경고 절(## ⚠️ ...)은 같이 본다.
+    if re.search(r"^corrections:[ \t]*(?!\[\][ \t]*$)\S", fm, re.M) or \
+            re.search(r"^corrections:[ \t]*\n[ \t]+-", fm, re.M):
+        return True
+    return bool(re.search(r"^## ⚠️", s[m.end():] if m else s, re.M))
+
+
+def process(path, tmp, conv=None):
+    """파일 1개 → refined.md 생산. (ok, engine|err). conv = {hwp: 변환된 hwpx} (main 이 일괄 변환)."""
     parse_dir = path + "_parse"
     out = os.path.join(parse_dir, "refined.md")
     os.makedirs(parse_dir, exist_ok=True)
+    # --force 재추출: 옛 그림은 옆으로 비켜 두고, 실패하면 되돌린다(옛 refined.md 가 그 그림을 가리킨다)
+    img_dir = os.path.join(parse_dir, "images")
+    old_img = None
+    if os.path.exists(out) and os.path.isdir(img_dir):
+        old_img = os.path.join(tmp, f"oldimg-{abs(hash(path))}")
+        shutil.move(img_dir, old_img)
     ext = os.path.splitext(path)[1].lstrip(".").lower()
     if ext != "hwpx" and is_hwp3(path):
         body = parse_hwp3(path)
@@ -457,11 +496,24 @@ def process(path, tmp):
             body = parse_hwp(path, tmp)
             engine = "hwpx-libreoffice-pandoc"
     else:
-        body = parse_hwp(path, tmp)
-        engine = "hwp-libreoffice-pandoc"
+        body, engine = "", ""
+        if conv and path in conv:                      # 주 경로: hwp2hwpx → OWPML
+            body = parse_hwpx(conv[path], parse_dir)
+            engine = "hwp2hwpx-owpml"
+        if not body:                                   # 변환 실패·빈 본문 → H2Orestart 폴백
+            if not (shutil.which("soffice") and shutil.which("pandoc")):
+                _LAST_ERR["why"] = "hwp2hwpx 실패, soffice/pandoc 없음"
+            else:
+                body = parse_hwp(path, tmp)
+            engine = "hwp-libreoffice-pandoc"
     if not body:
+        if old_img:
+            shutil.rmtree(img_dir, ignore_errors=True)
+            shutil.move(old_img, img_dir)
+        if os.path.exists(out):                        # --force 실패 — 옛 refined.md 유지, 마커 안 씀
+            return False, "재추출 실패(기존 refined.md 유지)"
         reason = ("HWP3 raw-deflate/Johab 실패" if engine == "hwp3-rawdeflate-johab"
-                  else "본문 추출 실패(soffice/pandoc/OWPML 모두)")
+                  else "본문 추출 실패(hwp2hwpx/soffice/pandoc/OWPML 모두)")
         if _LAST_ERR["why"]:
             reason += " — " + _LAST_ERR["why"]
         # 사유 있는 마커 (parser-drain mark_error 와 같은 형식, 2026-10-17). 예전엔 0바이트 마커라
@@ -470,7 +522,7 @@ def process(path, tmp):
             mk.write(f"ts: {datetime.datetime.now().isoformat(timespec='seconds')}\nhost: {HOST}\n"
                      f"stage: hwp\nsource: {path}\nreason: {reason}\n")
         return False, reason
-    if engine == "owpml":
+    if engine in ("owpml", "hwp2hwpx-owpml"):
         n_img = len(_IMG["map"])
     elif engine == "hwp3-rawdeflate-johab":
         n_img = 0                                       # 이미지 추출 미지원 — 도장 등은 잡음 조각으로 남음
@@ -486,28 +538,40 @@ def process(path, tmp):
 
 
 def main(argv):
-    files = argv[1:]
+    force = "--force" in argv
+    files = [a for a in argv[1:] if a != "--force"]
     if not files:
-        print("사용: hwp_refine.py <파일.hwp|.hwpx> [...]", file=sys.stderr)
+        print("사용: hwp_refine.py [--force] <파일.hwp|.hwpx> [...]", file=sys.stderr)
         return 2
-    missing = [t for t in ("soffice", "pandoc") if not shutil.which(t)]
-    if missing:
-        print(f"[hwp_refine] 도구 미설치: {' '.join(missing)} → 중단", file=sys.stderr)
+    lo = bool(shutil.which("soffice") and shutil.which("pandoc"))
+    if not hwp2hwpx.available() and not lo:
+        print("[hwp_refine] 도구 미설치: java 도, soffice+pandoc 도 없음 → 중단", file=sys.stderr)
         return 3
     tmp = tempfile.mkdtemp(prefix="hwp_refine_")
     ok = 0
     fail = []
+    todo = []
+    for f in files:
+        if not os.path.exists(f):
+            fail.append((f, "파일 없음"))
+            continue
+        out = f + "_parse/refined.md"
+        if os.path.exists(out) and (not force or is_hand_edited(out)):   # 멱등 · 수기 보호
+            print(f"  skip({'수기 교정 보호' if force else '이미 refined'}): {os.path.basename(f)}")
+            ok += 1
+            continue
+        todo.append(f)
     try:
-        for f in files:
-            if not os.path.exists(f):
-                fail.append((f, "파일 없음"))
-                continue
-            out = f + "_parse/refined.md"
-            if os.path.exists(out):                     # 멱등
-                print(f"  skip(이미 refined): {os.path.basename(f)}")
-                ok += 1
-                continue
-            good, info = process(f, tmp)
+        conv = {}
+        pairs = [(f, os.path.join(tmp, f"{i}.hwpx")) for i, f in enumerate(todo)
+                 if not f.lower().endswith(".hwpx") and not is_hwp3(f)]
+        if pairs and hwp2hwpx.available():
+            try:
+                conv = hwp2hwpx.convert(pairs)             # JVM 한 번에 일괄 변환
+            except Exception as e:  # noqa: BLE001 — 빌드·변환기 장애면 H2Orestart 로 진행
+                print(f"  ? hwp2hwpx 사용 불가({str(e)[:200]}) → H2Orestart 폴백", file=sys.stderr)
+        for f in todo:
+            good, info = process(f, tmp, conv)
             if good:
                 ok += 1
                 print(f"  ok({info}): {os.path.basename(f)}")
