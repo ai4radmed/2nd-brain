@@ -1,0 +1,16 @@
+[Unit]
+Description=2nd-brain 게이트웨이 Claude 로그인 만료 알림 — 하루 4회 판정
+
+[Timer]
+# 사람이 책상에 있을 시간에 맞춘다. 정상이면 아무것도 보내지 않는다.
+# 만료 7~4일 전에는 09:30 한 통만, 3일 전부터는 네 번 모두 보낸다(login-nag.py 의 발송 규칙).
+# (systemd 는 인라인 주석 미지원 — 주석은 반드시 별도 줄.)
+OnCalendar=*-*-* 06:45:00
+OnCalendar=*-*-* 09:30:00
+OnCalendar=*-*-* 14:00:00
+OnCalendar=*-*-* 20:00:00
+# 꺼져 있던 시간대를 건너뛰지 않는다 — 부팅 직후 한 번 판정.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

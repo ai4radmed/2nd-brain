@@ -68,6 +68,8 @@ run_to(){
 # 예전엔 `: >"$out/.parse-error"` 로 **빈 파일**만 만들었다. 그래서 마커 26개를 놓고도
 # "왜 실패했나"를 알 수 없어 하나씩 재현해야 했고(2026-08-06), 타임아웃·암호화·인프라 사고가
 # 전부 같은 얼굴이었다. 사유 한 줄이 그 재현 작업을 통째로 없앤다.
+ENC_DETECT="$REPO/docker/parser-drain/encrypted_detect.py"   # 암호화 판정(실패 시점에만 호출)
+nenc=0
 mark_error(){
   # ★ 원본이 사라졌으면 마커를 쓰지 않는다 (2026-10-19). 루프 머리의 `[ -f "$f" ]` 는 파싱 *전*만 본다 —
   #   9분짜리 docling 도중 brainify 가 폴더째 옮기면 엔진은 rc=0 인데 출력 경로가 없어 "빈 출력" 으로
@@ -78,6 +80,20 @@ mark_error(){
     log "원본 사라짐(파싱 중 이동·삭제) — 마커 생략: $3"
     rmdir "$1" 2>/dev/null || true
     case "$1" in "$INBOX"/*) rmdir "$(dirname "$1")" 2>/dev/null || true;; esac
+    return 0
+  fi
+  # ★ 암호화 파일은 실패가 아니라 *결정*이다 (2026-11-20). 암호·DRM 이 걸린 첨부는 풀지 않고 원본만
+  #   보관한다(vault CLAUDE.md §암호화 첨부) — 그래서 `.parse-error`(고장) 가 아니라 `.parse-skipped`
+  #   (정책, kind: encrypted) 로 남기고 알림·재시도 대상에서 뺀다. 판정을 *실패 시점*에만 하는 이유:
+  #   성공 경로 비용 0 이고, "열어 보려 했는데 안 열렸다"가 암호화의 가장 확실한 증거이기 때문.
+  #   실측: 2024 CTN 환자 추적 엑셀이 `File format not allowed` 로 떨어져 매 보고마다 '파싱오류'로 남았다.
+  local enc
+  if enc="$(python3 "$ENC_DETECT" "$3" 2>/dev/null)" && [ -n "$enc" ]; then
+    mkdir -p "$1" 2>/dev/null || true
+    printf 'ts: %s\nhost: %s\nsource: %s\nkind: encrypted\nencryption: %s\nreason: 암호화 파일 — 풀지 않고 원본만 보관 (%s)\nhow: 해제는 Dr. Ben 건별 지시로만. 해제본을 받으면 이 마커를 지우고 재파싱\npolicy: vault CLAUDE.md 암호화 첨부 / brainify skipped-encrypted\n' \
+      "$(date -Is)" "$(hostname)" "$3" "$enc" "$enc" >"$1/.parse-skipped" 2>/dev/null || true
+    rm -f "$1/.parse-error" 2>/dev/null || true
+    log "skip(encrypted:$enc): $3"; nenc=$((nenc+1))
     return 0
   fi
   printf 'ts: %s\nhost: %s\nstage: %s\nsource: %s\nreason: %s\n' \
@@ -649,4 +665,4 @@ if [ "${#NEWFAIL[@]}" -gt 0 ]; then
 fi
 
 [ "$nbulk" -gt 0 ] && log "skip(bulk): ${nbulk}건 — 방대 reference, 강제 파싱은 PARSER_DRAIN_FORCE_BULK=1"
-log "drain done ($n processed, backlog ${bn}/${MAX_PER_RUN}, skip-failed ${ferr}, skip-bulk ${nbulk})"
+log "drain done ($n processed, backlog ${bn}/${MAX_PER_RUN}, skip-failed ${ferr}, skip-bulk ${nbulk}, encrypted ${nenc})"

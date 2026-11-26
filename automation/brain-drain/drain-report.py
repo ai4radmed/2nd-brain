@@ -64,6 +64,40 @@ LINK_STUB_STATE = Path(os.environ.get(
     "BRAIN_DRAIN_LINK_STUB_STATE", str(Path.home() / ".local/state/brain-drain-link-stub-alerted.json")))
 
 
+# 암호화 첨부 보관 노트 — 2026-11-20 신설(vault CLAUDE.md §암호화 첨부).
+# 암호·DRM 이 걸린 첨부는 풀지 않고 원본만 보관한다. 그건 고장이 아니라 결정이라 경고([!])로 세지 않는다.
+# 다만 "풀지 않았다"는 사실은 Dr. Ben 이 알아야 하므로 **처음 본 틱에 한 번만** 노트명을 보여 주고,
+# 이후엔 건수 한 줄([o])만 남긴다 — 매 틱 같은 이름이 뜨면 그게 곧 배경소음이다.
+ENC_STATE = Path(os.environ.get(
+    "BRAIN_DRAIN_ENCRYPTED_STATE", str(Path.home() / ".local/state/brain-drain-encrypted-notified.json")))
+
+
+def collect_encrypted() -> list[str]:
+    """`attachment_encrypted: true` 노트의 vault 상대경로 목록. 실패하면 빈 목록(보고를 막지 않는다)."""
+    vault = Path(os.path.expanduser(os.environ.get("BRAINIFY_VAULT", "~/projects/2nd-brain-vault")))
+    try:
+        out = subprocess.run(["grep", "-rlE", "--include=*.md", "^attachment_encrypted: true",
+                              str(vault / "knowledge")], capture_output=True, text=True, timeout=60).stdout
+        return sorted(str(Path(l).relative_to(vault)) for l in out.splitlines() if l.strip())
+    except Exception:
+        return []
+
+
+def load_enc_notified() -> set[str]:
+    try:
+        return set(json.loads(ENC_STATE.read_text(encoding="utf-8")))
+    except Exception:
+        return set()
+
+
+def save_enc_notified(names: set[str]) -> None:
+    try:
+        ENC_STATE.parent.mkdir(parents=True, exist_ok=True)
+        ENC_STATE.write_text(json.dumps(sorted(names), ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def collect_low() -> tuple[int, list[str], int, bool, list[dict]]:
     """플래그 집계. 반환 (파싱오류 건수, 파일명 목록, 원본부재 건수, 집계성공여부, low 원본 목록).
 
@@ -172,7 +206,8 @@ def build_items(refine: int, brainify: int, renote: int, prune: int, fail: int, 
                 low_n: int, low_names: list[str], missing_n: int, low_ok: bool,
                 fail_reason: str = "",
                 refine_items: list[str] | None = None, brainify_items: list[str] | None = None,
-                renote_items: list[str] | None = None, prune_items: list[str] | None = None) -> list[dict]:
+                renote_items: list[str] | None = None, prune_items: list[str] | None = None,
+                enc_total: int = 0, enc_new: list[str] | None = None) -> list[dict]:
     """(그룹번호, 제목, 항목들) 을 평평한 리스트로. 항목 = {group, label, status, extra}."""
     fail_label = f"처리 실패 {fail}건"
     if fail and fail_reason:
@@ -211,6 +246,13 @@ def build_items(refine: int, brainify: int, renote: int, prune: int, fail: int, 
     items.append({"g": 2, "gt": "남은 플래그",
                   "label": f"원본부재 지정 노트 {missing_n}건 (source_missing 플래그)",
                   "status": "ok"})
+    # 암호화 첨부 — 풀지 않고 보관(결정). 새로 생긴 노트만 이름을 한 번 보여 준다.
+    enc_new = enc_new or []
+    label = f"암호화 첨부 보관 노트 {enc_total}건 (풀지 않음 · attachment_encrypted)"
+    if enc_new:
+        label += f" — 신규 {len(enc_new)}건"
+    items.append({"g": 2, "gt": "남은 플래그", "label": label, "status": "ok",
+                  "extra": item_extra([Path(n).name for n in enc_new])})
     return items
 
 
@@ -304,12 +346,16 @@ def main() -> int:
         return [x for x in s.split(ITEM_SEP) if x.strip()]
 
     low_n, low_names, missing_n, low_ok, low_items = collect_low()
+    enc_all = collect_encrypted()
+    enc_seen = load_enc_notified()
+    enc_new = [n for n in enc_all if n not in enc_seen]
     items = build_items(a.refine, a.brainify, a.renote, a.prune, a.fail, bool(a.budget),
                         low_n, low_names, missing_n, low_ok, a.fail_reason,
                         refine_items=split_items(a.refine_items),
                         brainify_items=split_items(a.brainify_items),
                         renote_items=split_items(a.renote_items),
-                        prune_items=split_items(a.prune_items))
+                        prune_items=split_items(a.prune_items),
+                        enc_total=len(enc_all), enc_new=enc_new)
     text = format_report(items, datetime.now(timezone.utc), a.mode, a.engine)
     print(text)
 
@@ -330,6 +376,8 @@ def main() -> int:
         return 0
     send_telegram(text, token, chat)
     print("\n텔레그램 발송 완료.", file=sys.stderr)
+    if enc_new:
+        save_enc_notified(enc_seen | set(enc_new))   # 발송에 성공한 뒤에만 '알렸음'으로 기록
 
     if new_stubs:
         try:

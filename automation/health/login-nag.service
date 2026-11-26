@@ -1,0 +1,7 @@
+[Unit]
+Description=2nd-brain 게이트웨이 Claude 로그인 만료 알림 (host, 정상이면 침묵)
+# 판정은 자격 파일만 읽는다 — 게이트웨이·네트워크가 죽어 있어도 돈다.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/projects/2nd-brain/automation/health/login-nag.py
