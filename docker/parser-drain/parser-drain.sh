@@ -450,6 +450,7 @@ while IFS= read -r f; do
   [ -f "$f" ] || { log "원본 사라짐(다른 단계가 이동·삭제) — skip: $f"; continue; }
   out="${f}_parse"
   [ -s "$out/diff.json" ] && continue             # 멱등 (일반 pdf 루프와 동일 기준)
+  [ -s "$out/refined.md" ] && continue            # 멱등: mineru 실패(docling-only)분도 정제본 있으면 완료
   skip_bulk "$out" && { nbulk=$((nbulk+1)); continue; }
   if bulkwhy="$(is_bulk "$f")"; then
     clear_error "$out"; log "skip(bulk): $f — $bulkwhy"; mark_bulk "$out" "$f" "$bulkwhy"
@@ -513,7 +514,10 @@ while IFS= read -r f; do
   cout="${out/#$SB_DATA/$CMNT}"         # host→컨테이너 _parse 경로
 
   # 멱등: PDF=diff.json, 비-PDF=docling.json 있으면 완료로 보고 skip
-  if [ "$ext" = pdf ]; then [ -s "$out/diff.json" ] && continue
+  # ★ PDF 도 refined.md 가 있으면 완료다. diff.json 만 보면 mineru 가 늘 실패하는 PDF 는
+  #   "ok(docling-only)" 로 끝나도 diff.json 이 안 생겨 매 회차 다시 파싱된다
+  #   (실측 2026-11-27: IAEA RAS6097 PDF 1건이 10-01 이후 6,650회 재파싱, GPU 반복 점유).
+  if [ "$ext" = pdf ]; then [ -s "$out/diff.json" ] || [ -s "$out/refined.md" ] && continue
   else [ -s "$out/docling.json" ] || [ -s "$out/refined.md" ] && continue; fi
   # ★ 방대 게이트가 실패 게이트보다 **먼저** 온다. 순서가 반대면, 과거에 타임아웃으로 실패해
   #   .parse-error 가 붙은 방대 파일은 skip_failed 에서 걸러져 bulk 판정에 도달조차 못 한다
