@@ -184,9 +184,35 @@ Execute: $prompt"
   fi
 }
 
-# claude -p 1회. $1=슬래시 프롬프트, $2=항목 $ 상한. 반환 0=ok,1=실패,2=예산소진
+# ── 사용량 한도는 실패가 아니다 (2026-11-27) ───────────────────────────────────
+# Claude 구독의 세션 한도는 **기다리면 풀리는 일시 사정**인데, 예전엔 문서 자체의 실패와 똑같이
+# rc=1 로 세었다. 그래서 한도에 걸린 40분(2026-11-20 20:09~20:47) 동안 인박스 27건이 2~5분 간격
+# 재발화에 차례로 "2회 실패 → 포기 확정" 됐고, 한도가 풀린 뒤에도 일주일간 멈춰 있었다.
+# 예산 소진(rc=2)과 같은 부류다 — 항목 잘못이 아니므로 실패 대장에 올리지 않는다(rc=3).
+# 한 번 걸리면 ① 이번 런의 남은 호출을 전부 건너뛰고(같은 벽을 계속 두드리지 않는다)
+# ② 쿨다운 동안 다음 런들도 claude 호출 없이 지나간다. 풀리면 저절로 재개된다.
+LIMIT_HIT=0
+LIMIT_STAMP="${BRAIN_DRAIN_LIMIT_STAMP:-$HOME/.local/state/brain-drain-limit.stamp}"
+LIMIT_COOLDOWN_MIN="${BRAIN_DRAIN_LIMIT_COOLDOWN_MIN:-20}"
+if [ -f "$LIMIT_STAMP" ]; then
+  if [ -n "$(find "$LIMIT_STAMP" -mmin "-$LIMIT_COOLDOWN_MIN" 2>/dev/null)" ]; then
+    LIMIT_HIT=1; FAIL_REASON="$(cat "$LIMIT_STAMP" 2>/dev/null || echo 'Claude 세션한도 초과')"
+  else
+    rm -f "$LIMIT_STAMP"
+  fi
+fi
+limit_trip(){   # 한도 감지 시 호출 — 이번 런 차단 + 쿨다운 시작
+  LIMIT_HIT=1
+  printf '%s\n' "${FAIL_REASON:-Claude 세션한도 초과}" >"$LIMIT_STAMP" 2>/dev/null || true
+  log "limit: 사용량 한도 — 실패로 세지 않고 ${LIMIT_COOLDOWN_MIN}분 쉬어 간다 ($FAIL_REASON)"
+}
+
+# claude -p 1회. $1=슬래시 프롬프트, $2=항목 $ 상한. 반환 0=ok,1=실패,2=예산소진,3=사용량 한도(일시)
 claude_run(){
   local prompt="$1" cap="$2" tmp rc
+  if [ "$LIMIT_HIT" = 1 ]; then
+    log "skip(사용량 한도 대기): $prompt"; return 3
+  fi
   if [ "$(budget_left)" != 1 ]; then
     log "BUDGET exhausted (\$$SPENT/\$$CAP_GLOBAL) — skip: $prompt"; return 2
   fi
@@ -221,6 +247,7 @@ PY
         rm -f "$tmp"
         return 0
       fi
+      limit_trip; rm -f "$tmp"; return 3
     fi
     rm -f "$tmp"; return 1
   fi
@@ -260,6 +287,7 @@ PY
         rm -f "$tmp"
         return 0
       fi
+      limit_trip; rm -f "$tmp"; return 3
     fi
     rm -f "$tmp"; return 1
   fi
@@ -318,6 +346,7 @@ while IFS=$'\t' read -r action pdir; do
       case "${rc:-1}" in
         0) REFINED_N=$((REFINED_N+1)); REFINE_ITEMS+=("$(basename "$pdir" | sed 's/_parse$//')");;
         2) BUDGET_HIT=1;;
+        3) ;;   # 사용량 한도(일시) — 실패 아님
         *) FAIL_N=$((FAIL_N+1));;
       esac ;;
   esac
@@ -367,6 +396,7 @@ sys.exit(0 if hit and hit.get("already_brainified") else 1)
   case "${rc:-1}" in
     0) fail_clear "$item"; BRAINIFIED_N=$((BRAINIFIED_N+1)); BRAINIFY_ITEMS+=("$(basename "$item")");;
     2) BUDGET_HIT=1;;   # 드레인 전체 예산 소진 — 항목 잘못이 아니므로 실패로 세지 않는다
+    3) ;;               # 사용량 한도(일시) — 같은 이유로 실패 대장에 올리지 않는다
     *) nf="$(fail_bump "$item" "${FAIL_REASON:-brainify 실패(rc=${rc:-1})}")"
        FAIL_N=$((FAIL_N+1))
        if [ "$nf" -ge "$MAX_FAILS" ]; then
@@ -407,6 +437,7 @@ while IFS= read -r note; do
   case "${rc:-1}" in
     0) RENOTED_N=$((RENOTED_N+1)); RENOTE_ITEMS+=("$(basename "$note" .md)");;
     2) BUDGET_HIT=1;;
+    3) ;;   # 사용량 한도(일시) — 실패 아님
     *) FAIL_N=$((FAIL_N+1));;
   esac
 done < <(python3 "$BRAINIFY_PY" renote-scan 2>>"$LOG" | python3 -c '
