@@ -221,6 +221,52 @@ done < <(find "$SOURCES_ROOT" -name .parse-error 2>/dev/null)
 [ "$nghost" -gt 0 ] && log "ghost 청소: ${nghost}건"
 bn=0                                             # 백로그(인박스 밖) 처리 수 — 캡은 이것만 센다
 
+# ── 반복 차단기(fuse) — 실패의 종착점을 한 곳에서 보장한다 (2026-11-27 신설) ──────────
+# 멱등 검사는 형식마다 "성공 산출물이 있으면 완료" 만 본다. 그래서 *완료 산출물이 안 생기는* 경우마다
+# 같은 파일이 매 런 다시 파싱됐고, 그때마다 한 군데씩 땜질해 왔다:
+#   - 깨진 PDF·xlsx: 메리츠 증권 등 5건 × 104~106회 (→ skip_failed 로 수리)
+#   - hwp 추출 실패: 수십 건 × 18~65회 (→ 같은 수리)
+#   - mineru 만 실패하는 PDF: "ok(docling-only)" 인데 diff.json 이 없어 1건이 6,635회 (2026-10-01~11-27,
+#     약 9분마다 GPU 점유. 두 달간 아무도 몰랐다)
+# 원인별 땜질은 다음 원인을 못 막는다. 그래서 원인을 묻지 않는 차단기를 둔다:
+#   **같은 파일(경로+크기+수정시각)이 FUSE_MAX 회 파싱 단계에 들어왔는데도 다음 런에 또 오면 멈춘다.**
+# 완료된 파일은 멱등 검사에서 먼저 빠지므로 여기 도달하는 횟수 = "끝을 못 낸 시도" 횟수다.
+#   - 쓸 수 있는 결과(docling.json·refined.md)가 이미 있으면 → `.parse-partial` (부분 완료, 고장 아님)
+#   - 아무것도 없으면 → `.parse-error` (기존 실패 경로·알림 그대로)
+# 대장: $FUSE_LEDGER (경로\t서명\t횟수, 마지막 줄이 유효). 파일이 바뀌면 서명이 달라져 0부터 다시 센다.
+# 재시도: PARSER_DRAIN_RETRY_ERRORS=1 (대장·부분완료 마커 무시).
+FUSE_MAX="${PARSER_DRAIN_FUSE_MAX:-3}"
+FUSE_LEDGER="${PARSER_DRAIN_FUSE_LEDGER:-$HOME/.local/state/parser-drain-attempts.tsv}"
+declare -A FUSE_N=() FUSE_SIG=()
+if [ -f "$FUSE_LEDGER" ]; then
+  while IFS=$'\t' read -r fp fsig fcnt; do
+    [ -n "$fp" ] || continue
+    FUSE_SIG["$fp"]="$fsig"; FUSE_N["$fp"]="${fcnt:-0}"
+  done <"$FUSE_LEDGER"
+fi
+nfuse=0; npartial=0
+fuse_tripped(){   # $1=_parse dir  $2=원본. 0=차단(호출부는 continue), 1=진행
+  local out="$1" f="$2" sig cnt
+  [ "${PARSER_DRAIN_RETRY_ERRORS:-0}" = 1 ] && return 1
+  if [ -e "$out/.parse-partial" ]; then npartial=$((npartial+1)); return 0; fi
+  sig="$(stat -c '%s:%Y' "$f" 2>/dev/null || echo '?')"
+  cnt=0; [ "${FUSE_SIG[$f]:-}" = "$sig" ] && cnt="${FUSE_N[$f]:-0}"
+  cnt=$((cnt+1)); FUSE_SIG["$f"]="$sig"; FUSE_N["$f"]="$cnt"
+  printf '%s\t%s\t%s\n' "$f" "$sig" "$cnt" >>"$FUSE_LEDGER" 2>/dev/null || true
+  [ "$cnt" -le "$FUSE_MAX" ] && return 1
+  mkdir -p "$out" 2>/dev/null || true
+  if [ -s "$out/docling.json" ] || [ -s "$out/refined.md" ]; then
+    printf 'ts: %s\nhost: %s\nsource: %s\nkind: partial\nreason: %s회 파싱했으나 완료 산출물(diff.json 등)이 생기지 않음 — 있는 결과(docling 단독)로 확정\nhow: 재시도는 이 마커를 지우거나 PARSER_DRAIN_RETRY_ERRORS=1\n' \
+      "$(date -Is)" "$(hostname)" "$f" "$FUSE_MAX" >"$out/.parse-partial" 2>/dev/null || true
+    log "fuse(partial, ${FUSE_MAX}회 미완료 → docling 단독 확정): $f"; npartial=$((npartial+1))
+  else
+    LAST_ERR="${FUSE_MAX}회 파싱했으나 산출물이 생기지 않음 — 반복 차단(fuse)"
+    mark_error "$out" "fuse" "$f"
+    log "fuse(error, ${FUSE_MAX}회 미완료 → 중단): $f"
+  fi
+  nfuse=$((nfuse+1)); return 0
+}
+
 # ★ 캡은 **백로그에만** 건다. 인박스는 캡과 무관하게 끝까지 비운다 —
 #   안 그러면 새로 들어온 자료가 수백 건 백로그 뒤에 줄서서 며칠씩 파싱을 못 받는다
 #   (첫 실측: 캡 5 를 hwp 백로그가 다 먹어 pdf·이미지 루프가 통째로 밀렸다).
@@ -352,6 +398,7 @@ while IFS= read -r f; do
     nbulk=$((nbulk+1)); continue
   fi
   skip_failed "$out" && { ferr=$((ferr+1)); continue; }
+  fuse_tripped "$out" "$f" && continue
   log "parse(hwp,host): $f"; attempt_one "$f"
   if python3 "$HWP_REFINE" "$f" >>"$LOG" 2>&1; then
     log "ok(hwp,host): $f"; clear_error "$out"; count_one "$f"
@@ -380,6 +427,7 @@ while IFS= read -r f; do
     nbulk=$((nbulk+1)); continue
   fi
   skip_failed "$out" && { ferr=$((ferr+1)); continue; }
+  fuse_tripped "$out" "$f" && continue
   log "parse(xls,host): $f"; attempt_one "$f"
   if python3 "$XLS_REFINE" "$f" >>"$LOG" 2>&1; then
     log "ok(xls,host): $f"; clear_error "$out"; count_one "$f"
@@ -403,6 +451,7 @@ while IFS= read -r f; do
   [ -s "$out/refined.md" ] && continue           # 멱등
   skip_bulk "$out" && { nbulk=$((nbulk+1)); continue; }
   skip_failed "$out" && { ferr=$((ferr+1)); continue; }
+  fuse_tripped "$out" "$f" && continue
   log "parse(rtf,host): $f"; attempt_one "$f"
   if python3 "$RTF_REFINE" "$f" >>"$LOG" 2>&1; then
     log "ok(rtf,host): $f"; clear_error "$out"; count_one "$f"
@@ -427,6 +476,7 @@ while IFS= read -r f; do
   [ -s "$out/refined.md" ] && continue           # 멱등
   skip_bulk "$out" && { nbulk=$((nbulk+1)); continue; }
   skip_failed "$out" && { ferr=$((ferr+1)); continue; }
+  fuse_tripped "$out" "$f" && continue
   log "parse(zip,host+container): $f"; attempt_one "$f"
   if SB_DATA="$SB_DATA" CMNT="$CMNT" PARSER_CLI="$PARSER_CLI" ENGINE_TIMEOUT="$ENGINE_TIMEOUT" \
        python3 "$ZIP_REFINE" "$f" >>"$LOG" 2>&1; then
@@ -459,6 +509,7 @@ while IFS= read -r f; do
   skip_failed "$out" && { ferr=$((ferr+1)); continue; }
   mkdir -p "$out"
   ext="${f##*.}"; ext="${ext,,}"
+  fuse_tripped "$out" "$f" && continue
   log "parse($ext→pdf,host): $f"; attempt_one "$f"
 
   if [ ! -s "$out/source.pdf" ]; then
@@ -530,6 +581,7 @@ while IFS= read -r f; do
   fi
   skip_failed "$out" && { ferr=$((ferr+1)); continue; }
   mkdir -p "$out"
+  fuse_tripped "$out" "$f" && continue
   log "parse($ext): $f"; attempt_one "$f"
 
   # docling (전 포맷; 이미 있으면 재사용)
@@ -583,6 +635,7 @@ while IFS= read -r f; do
   skip_bulk "$out" && { nbulk=$((nbulk+1)); continue; }
   skip_failed "$out" && { ferr=$((ferr+1)); continue; }
   mkdir -p "$out"
+  fuse_tripped "$out" "$f" && continue
   log "parse(ocr:$ext): $f"; attempt_one "$f"
   if run_to "$out/ocr.json" parse-ocr "$cpath"; then
     log "ok(ocr): $f"; clear_error "$out"; count_one "$f"
@@ -661,6 +714,15 @@ if [ -x "$AUDIO_VENV/bin/python" ]; then
 fi
 
 # 실패로 건너뛴 건수를 반드시 남긴다 — 조용히 빠지면 "백로그가 다 끝났다"로 오독된다.
+[ "$nfuse" -gt 0 ] && log "fuse: 이번 런에서 ${nfuse}건 반복 차단"
+[ "$npartial" -gt 0 ] && log "skip(partial): ${npartial}건 — docling 단독 확정(mineru 미완), 재시도는 PARSER_DRAIN_RETRY_ERRORS=1"
+# 대장 압축 — 마지막 값만, 원본이 남아 있는 것만 (append 전용이라 안 줄이면 영원히 자란다).
+if [ "${#FUSE_N[@]}" -gt 0 ]; then
+  { for fp in "${!FUSE_N[@]}"; do
+      if [ -e "$fp" ]; then printf '%s\t%s\t%s\n' "$fp" "${FUSE_SIG[$fp]}" "${FUSE_N[$fp]}"; fi
+    done; } >"$FUSE_LEDGER.tmp" 2>/dev/null || true
+  mv -f "$FUSE_LEDGER.tmp" "$FUSE_LEDGER" 2>/dev/null || true
+fi
 [ "$ferr" -gt 0 ] && log "skip(.parse-error): ${ferr}건 — 재시도는 PARSER_DRAIN_RETRY_ERRORS=1"
 # ── 신규 실패 즉시 알림 ──
 if [ "${#NEWFAIL[@]}" -gt 0 ]; then

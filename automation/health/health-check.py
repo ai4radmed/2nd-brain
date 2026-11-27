@@ -515,6 +515,34 @@ def check_hostauto() -> Section:
 
     s.probe("추출 실패 누적", _parse_err)
 
+    # 같은 파일 반복 파싱 감시 (2026-11-27 신설). parser-drain 에 반복 차단기(fuse)가 있지만
+    # 이쪽은 **차단기와 독립된 눈**이다 — 차단기가 빠진 경로·차단기 자체의 버그를 로그로 잡는다.
+    # 계기: mineru 만 실패하는 PDF 1건이 두 달간 6,635회(약 9분마다, GPU 점유) 재파싱됐는데
+    # 성공도 실패도 아니라서 어떤 보고에도 안 잡혔다. "조용히 헛도는 것"은 횟수로만 보인다.
+    def _reparse():
+        log = Path(os.environ.get("PARSER_DRAIN_LOG", HOME / ".local/state/parser-drain.log"))
+        if not log.is_file():
+            return "ok", "(로그 없음)"
+        limit = int(os.environ.get("HEALTH_REPARSE_MAX", "4"))   # fuse 기본 3회 + 여유 1
+        since = datetime.fromtimestamp(time.time() - 86400).strftime("%Y-%m-%dT%H:%M:%S")
+        with open(log, "rb") as fh:                              # 로그가 100MB 급 — 꼬리만 읽는다
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 24 * 1024 * 1024))
+            tail = fh.read().decode("utf-8", errors="ignore")
+        cnt: dict[str, int] = {}
+        for line in tail.splitlines():
+            if line[:19] < since or " parse(" not in line[:60] or line[:4] != since[:4]:
+                continue
+            path = line.split("): ", 1)[-1]
+            cnt[path] = cnt.get(path, 0) + 1
+        loops = sorted(((n, f) for f, n in cnt.items() if n > limit), reverse=True)
+        if not loops:
+            return "ok", ""
+        n, f = loops[0]
+        return "warn", f"{len(loops)}건 · 최다 {n}회/24h {Path(f).name[:30]}"
+
+    s.probe("같은 파일 반복 파싱", _reparse)
+
     # 드레인이 N회 연속 실패해 **자동 처리를 포기한** 항목. 포기 순간 텔레그램으로도 알리지만
     # 그건 "지금 조치하라" 이고 이쪽은 "아직 안 치웠다" 다(추출 실패 항목과 같은 짝 구조).
     def _giveup():
