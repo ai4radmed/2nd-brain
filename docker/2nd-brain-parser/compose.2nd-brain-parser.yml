@@ -14,7 +14,9 @@ services:
   2nd-brain-parser:
     # 2026.10.16 = 2026.06.24(96f1919b) 위 얇은 오버레이(Dockerfile.korean-ocr): RapidOCR 한국어 모델 warm-up +
     # parse-docling 한국어 OCR 기본. 라이브러리 동일(docling 2.96.0·mineru 3.2.1·rapidocr 3.8.1).
-    image: ${PARSER_IMAGE:-ghcr.io/benkorea/2nd-brain-parser@sha256:4c997cf3e8c8f043137cea2c52494bb22f1c4d9cd09ce1b2fd53323ac852d125}
+    # 2026.12.01 = 2026.10.16(4c997cf3) 위 얇은 오버레이(Dockerfile.entrypoint): entrypoint 만 교체 —
+    # parse-ocr 이 파일명의 대괄호(`[붙임 1] ….jpg`)를 glob 패턴으로 읽어 결과를 못 찾던 버그 수정. 라이브러리 동일.
+    image: ${PARSER_IMAGE:-ghcr.io/benkorea/2nd-brain-parser@sha256:4ba34be56dcf8ba862465b40053eb68631e9c3ed3b88b3ed20e6d1ee28cb0985}
     container_name: 2nd-brain-parser
     user: "${UID:-1000}:${GID:-1000}"
     working_dir: /home/user/work

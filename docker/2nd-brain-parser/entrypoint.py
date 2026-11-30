@@ -192,6 +192,7 @@ def parse_ocr(img_path: str) -> dict:
       PARSER_OCR_LANG    : pipeline 백엔드 OCR 언어. 기본 'korean'.
     산출은 parse_mineru 와 동형 dict(stdout JSON). 전략 §이미지 OCR 의 `_parse/ocr.md` 소스.
     """
+    import glob as _glob
     import json as _json
     import os
     import subprocess
@@ -220,7 +221,10 @@ def parse_ocr(img_path: str) -> dict:
         if proc.returncode != 0:
             raise RuntimeError(f"mineru({backend}) exited {proc.returncode} for {img_path!r}")
 
-        stem = img.stem
+        # ★ 파일명은 glob 패턴이 아니다 (2026-12-01). `[붙임 1] 미팅.jpg` 의 stem 을 그대로 rglob 에 넣으면
+        #   `[붙임 1]` 이 문자 집합으로 해석돼 mineru 가 멀쩡히 만든 `.md` 를 못 찾고 "produced no markdown"
+        #   으로 떨어졌다(메일 첨부 관례 `[붙임 N]` — 한 달간 '추출 실패' 로 집계). 반드시 escape 한다.
+        stem = _glob.escape(img.stem)
         # 백엔드별 출력 하위폴더가 다름(pipeline→auto/, vlm→vlm/) → rglob 로 견고하게 찾는다.
         md_files = list(Path(out_dir).rglob(f"{stem}.md"))
         if not md_files:

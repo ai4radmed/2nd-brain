@@ -1,0 +1,18 @@
+# Dockerfile.entrypoint — 발행 이미지 위에 entrypoint 만 갈아 끼우는 얇은 오버레이 (2026-12-01).
+#
+# 목적: 라이브러리·모델을 한 바이트도 바꾸지 않고 entrypoint.py 수정만 반영한다.
+#   (Dockerfile.korean-ocr 와 같은 이유 — 전체 재빌드는 핀 안 된 의존성이 드리프트한다. 수리는 작게.)
+#
+#   docker build -f Dockerfile.entrypoint -t ghcr.io/benkorea/2nd-brain-parser:$(date +%Y.%m.%d) .
+#   docker push  ghcr.io/benkorea/2nd-brain-parser:$(date +%Y.%m.%d)   → compose 의 digest 핀 갱신
+#   다음에 쓸 때는 BASE 를 그 시점 compose 핀(직전 발행 digest)으로 넘긴다: --build-arg BASE=...
+ARG BASE=ghcr.io/benkorea/2nd-brain-parser@sha256:4c997cf3e8c8f043137cea2c52494bb22f1c4d9cd09ce1b2fd53323ac852d125
+FROM ${BASE}
+
+USER root
+COPY entrypoint.py /usr/local/bin/brain-pdf
+RUN chmod +x /usr/local/bin/brain-pdf
+
+USER user
+WORKDIR /home/user/work
+CMD ["sleep", "infinity"]
