@@ -6,7 +6,8 @@
 
 환경변수:
     HEALTH_REPORT        = all(기본) | fail | off   보고 on/off. 정상이어도 매일 한 통이 기본.
-    HEALTH_REPORT_STYLE  = plain(기본) | both | tech  항목 표기 방식.
+    HEALTH_REPORT_STYLE  = compact(기본) | plain | both | tech  항목 표기 방식.
+                           compact = 영역당 한 줄(4/4 [o]), 이상이 있는 영역만 맨 위에 풀어 쓴다.
     HEALTH_TG_TOKEN / HEALTH_TG_CHAT                 발송 자격. 없으면 문안만 출력하고 끝.
                                                      토큰 미지정 시 openclaw.json 에서 재사용.
 
@@ -41,7 +42,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 MARK = {"ok": "[o]", "warn": "[!]", "fail": "[x]"}
-STYLES = {"plain", "both", "tech"}
+STYLES = {"compact", "plain", "both", "tech"}
 MAX_LISTED = 12
 KST = timezone(timedelta(hours=9))
 
@@ -196,7 +197,7 @@ def format_kst(iso: str) -> str:
         return ""
 
 
-def format_report(summary: dict | None, style: str = "plain") -> str:
+def format_report(summary: dict | None, style: str = "compact") -> str:
     lines: list[str] = []
 
     # 요약이 없다 = 점검이 결과를 남기기도 전에 죽었다. 정상으로 오인하면 안 된다.
@@ -206,7 +207,7 @@ def format_report(summary: dict | None, style: str = "plain") -> str:
             "헬스체크 스크립트가 결과를 남기지 못했습니다(크래시·타임아웃).",
         ])
 
-    style = style if style in STYLES else "plain"
+    style = style if style in STYLES else "compact"
     groups, total, ok, problems = build_groups(summary)
     fail_n = sum(1 for p in problems if p["status"] == "fail")
     warn_n = len(problems) - fail_n
@@ -219,6 +220,31 @@ def format_report(summary: dict | None, style: str = "plain") -> str:
     if esc:
         lines.append("")
         lines.extend(escalation_block(esc))
+
+    # compact(2026-12-05 Dr. Ben) — 항목을 전부 나열한 보고는 다른 알림을 묻었다. 영역당 한 줄만 보내고,
+    # 이상이 있는 영역만 맨 위에 그 항목을 풀어 쓴다. 정상인 날과 이상인 날의 모양이 달라야 지나치지 않는다.
+    if style == "compact":
+        bad = [g for g in groups if any(it["status"] != "ok" for it in g["items"])]
+        good = [g for g in groups if g not in bad]
+
+        def tally(g):
+            return f"{sum(1 for it in g['items'] if it['status'] == 'ok')}/{len(g['items'])}"
+
+        for g in bad:
+            worst = "fail" if any(it["status"] == "fail" for it in g["items"]) else "warn"
+            lines.append("")
+            lines.append(f"{g['no']}. {g['title']} {tally(g)} {MARK[worst]}")
+            for it in g["items"]:
+                if it["status"] != "ok":
+                    # 사유가 여러 줄(목록)인 항목은 첫 줄만 — 전체 목록은 HEALTH_REPORT_STYLE=plain 으로 본다.
+                    for ln in item_line(it, "plain"):
+                        first, _, rest = ln.partition("\n")
+                        mark = MARK.get(it["status"], MARK["fail"])
+                        lines.append("  " + (first if not rest else f"{first} … {mark}"))
+        if good:
+            lines.append("")
+            lines.extend(f"{g['no']}. {g['title']} {tally(g)} {MARK['ok']}" for g in good)
+        return "\n".join(lines)
 
     for g in groups:
         lines.append("")
