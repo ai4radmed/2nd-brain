@@ -175,7 +175,7 @@ $skill_instruction
 --- TASK ---
 Execute: $prompt"
 
-  if ( cd "$SB_DATA" && timeout "$CLAUDE_TIMEOUT" "$gbin" -p "$full_prompt" ) >>"$LOG" 2>&1; then
+  if ( cd "$SB_DATA" && timeout "$CLAUDE_TIMEOUT" "$gbin" -p "$full_prompt" ) </dev/null >>"$LOG" 2>&1; then
     log "gemini fallback ok: $prompt"
     return 0
   else
@@ -208,6 +208,10 @@ limit_trip(){   # 한도 감지 시 호출 — 이번 런 차단 + 쿨다운 시
 }
 
 # claude -p 1회. $1=슬래시 프롬프트, $2=항목 $ 상한. 반환 0=ok,1=실패,2=예산소진,3=사용량 한도(일시)
+# ★ stdin 은 반드시 /dev/null (2026-12-08): 이 함수는 `while read … done < <(목록)` 안에서 불린다.
+#   stdin 을 물려주면 claude 가 **남은 목록을 삼켜** 루프가 첫 LLM 호출 뒤 끝난다 — 런당 refine 1건·
+#   brainify 1건·renote 1건만 처리됐고(로그 실측: 런당 brainify 최대 1), 인박스 우선 정렬 때문에
+#   PARA 로 옮겨진 stub 의 refine 은 새 메일이 들어오는 한 차례가 오지 않았다.
 claude_run(){
   local prompt="$1" cap="$2" tmp rc
   if [ "$LIMIT_HIT" = 1 ]; then
@@ -220,7 +224,7 @@ claude_run(){
   if ( cd "$SB_DATA" && timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
         --model "$MODEL" --permission-mode bypassPermissions \
         --output-format json --max-budget-usd "$cap" \
-        --append-system-prompt "$HEADLESS_DIRECTIVE" ) >"$tmp" 2>>"$LOG"; then
+        --append-system-prompt "$HEADLESS_DIRECTIVE" ) </dev/null >"$tmp" 2>>"$LOG"; then
     rc=0
   else
     rc=$?; log "claude FAIL/timeout (rc=$rc): $prompt"
