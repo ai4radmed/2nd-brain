@@ -393,8 +393,24 @@ sys.exit(0 if hit and hit.get("already_brainified") else 1)
       log "post-check: already_brainified 판정(노트 커밋) — 완료(비정상 종료)로 재집계: $item"; rc=0
     fi
   fi
+  # ★ rc=0 이어도 편입됐다고 믿지 않는다 (2026-12-08): 헤드리스는 `via: pending-drain` 항목을
+  #   커밋 없이 건너뛰고 정상 종료한다. 그걸 "편입 1건"으로 세면 2분마다 같은 항목으로 거짓 보고가
+  #   나간다(실측: 한 항목이 6회 연속 "편입 1건", 실제 커밋은 마지막 1회). 인박스에 그대로 있고
+  #   already_brainified 도 아니면 건너뛴 것 → rc=4(집계 없음, 실패도 아님).
+  if [ "${rc:-1}" = 0 ]; then
+    case "$item" in /*) probe="$item";; *) probe="$SB_DATA/sources/00_inbox/$item";; esac
+    if [ -e "$probe" ] && ! python3 "$BRAINIFY_PY" scan 2>/dev/null | ITEM="$item" python3 -c '
+import json, os, sys
+d = json.load(sys.stdin)
+hit = next((it for it in d.get("items", []) if it.get("item") == os.environ["ITEM"]), None)
+sys.exit(0 if hit and hit.get("already_brainified") else 1)
+'; then
+      log "건너뜀(커밋 없음 — 편입으로 세지 않음): $item"; rc=4
+    fi
+  fi
   case "${rc:-1}" in
     0) fail_clear "$item"; BRAINIFIED_N=$((BRAINIFIED_N+1)); BRAINIFY_ITEMS+=("$(basename "$item")");;
+    4) ;;               # 커밋 없이 건너뜀(파싱 대기 등) — 편입도 실패도 아님
     2) BUDGET_HIT=1;;   # 드레인 전체 예산 소진 — 항목 잘못이 아니므로 실패로 세지 않는다
     3) ;;               # 사용량 한도(일시) — 같은 이유로 실패 대장에 올리지 않는다
     *) nf="$(fail_bump "$item" "${FAIL_REASON:-brainify 실패(rc=${rc:-1})}")"
@@ -415,6 +431,8 @@ for it in d.get("items",[]):
         continue
     if it.get("parsing"):
         continue                      # parser-drain 이 지금 파싱 중(_parse/*.tmp + 잠금) — 다음 틱에 refined 와 함께 (2026-10-19)
+    if it.get("pending_drain"):
+        continue                      # parser-drain 대기열(아직 손 안 댄 첨부) — Claude 를 부르지 않고 기다린다 (2026-12-08)
     if it["item"].lower().endswith(AUDIO):
         continue                      # 선별 게이트 — 대화형 brainify 전용
     print(it["item"])
