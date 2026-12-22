@@ -360,6 +360,10 @@ skip_bulk(){ [ -e "$1/.parse-skipped" ] && [ "${PARSER_DRAIN_FORCE_BULK:-0}" != 
 # ★ 편집기 임시·잠금 파일 제외 (2026-09-10): Word 소유자 파일 `~$*.docx`, LibreOffice `.~lock.*#`,
 #   macOS `._*`. \\wsl.localhost 로 vault 문서를 열면 옆에 생기고 docling 이 "not valid" FAIL →
 #   .parse-error + 고아 `_parse/` 가 남는다(실측 2026-08-13 KSNM docx, 2026-09-10 TOR docx).
+# ★ `.noparse` 표식 (2026-12-19): 폴더에 빈 파일 `.noparse` 가 있으면 그 폴더와 하위 전체를 건너뛴다.
+#   글자가 없는 그림 자료(ai4cast 인물 사진 등)를 OCR 해 빈 `_parse/` 만 쌓이는 것을 막는다.
+#   실측: ai4cast 기준 얼굴 사진 1장에 27초를 쓰고 내용 없는 ocr.json 을 남겼다.
+noparse_dirs(){ find "$SOURCES_ROOT" -name .noparse -printf '%h/\n' 2>/dev/null; }
 candidates(){
   local ext f e
   {
@@ -370,7 +374,7 @@ candidates(){
       for f in "$SOURCES_ROOT"/**/*."$e"; do printf '%s\n' "$f"; done
     done; done
   } | grep -v '_parse/' | grep -v "^${INBOX}/_hold/" \
-    | grep -v -E '/(~\$|\.~lock\.|\._)[^/]*$' | awk '!seen[$0]++'
+    | grep -v -E '/(~\$|\.~lock\.|\._)[^/]*$' | grep -v -F -f <(noparse_dirs) | awk '!seen[$0]++'
 }
 
 # ── HWP/HWPX: 호스트-측 추출(컨테이너 우회) → refined.md 직접 생산 ──

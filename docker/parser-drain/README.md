@@ -24,3 +24,8 @@ sudo loginctl enable-linger $USER                     # 부팅 영속(1회)
 - **Phase 2(듀얼+diff) 구현·테스트됨** (PDF: docling+mineru+diff, verdict 산출). **Phase 3(diverge 시 LLM 결정→refined.md)은 brainify(별도, attended)** 몫 — 호스트 드레인은 결정형까지만.
 - MinerU CPU deadlock 위험은 `ENGINE_TIMEOUT`(기본 900s) 가드로 격리(hang 시 그 파일만 docling-only fallback). 학술 수식 PDF는 GPU 권장.
 - 활성화 정책은 backlog #4b 따름. uid 1000 가정(compose 기본값).
+
+## `.noparse` 표식 — 폴더 단위 제외 (2026-12-19)
+
+`sources/` 아래 어느 폴더든 빈 파일 `.noparse` 를 두면 그 폴더와 하위 전체가 파싱 후보에서 빠진다(`candidates()`).
+글자가 없는 그림 자료용이다.
